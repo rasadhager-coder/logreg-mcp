@@ -1,0 +1,10 @@
+name = "logreg-mcp"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[observability]
+enabled = true
+
+# JANGAN taruh FRED_API_KEY di file ini.
+# Isi lewat dashboard Cloudflare: Settings -> Variables and Secrets -> Add (type: Secret)

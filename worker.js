@@ -586,11 +586,19 @@ async function fetchYahooChart(ticker, tf, { startMs = null, endMs = null, close
   const interval = tf === "1M" ? "1mo" : tf === "1w" ? "1wk" : "1d";
   const nowSec = Math.floor(Date.now() / 1000);
   const params = new URLSearchParams({ interval });
+
   if (startMs) {
     params.set("period1", String(Math.floor(startMs / 1000)));
     params.set("period2", String(endMs ? Math.floor(endMs / 1000) : nowSec));
   } else if (tf === "1d") {
     params.set("range", "10y");
+  } else if (tf === "1w") {
+    // Gunakan period1 eksplisit agar Yahoo tidak meng-downsample range=max menjadi bulanan (1mo)
+    const defaultStartSec = /-USD$/i.test(ticker)
+      ? Math.floor(Date.UTC(2014, 0, 1) / 1000)
+      : Math.floor(Date.UTC(1985, 0, 1) / 1000);
+    params.set("period1", String(defaultStartSec));
+    params.set("period2", String(endMs ? Math.floor(endMs / 1000) : nowSec));
   } else {
     params.set("range", "max");
   }
@@ -629,20 +637,30 @@ async function fetchYahooChart(ticker, tf, { startMs = null, endMs = null, close
 async function fetchFredSeries(seriesId, tf, env) {
   let rawBars = [];
   let sourceTag = `fred_csv:${seriesId}`;
+  const apiKey = String(env?.FRED_API_KEY || "").trim();
 
-  if (env?.FRED_API_KEY) {
-    const url = `https://api.stlouisfed.org/fred/series/observations?series_id=${encodeURIComponent(seriesId)}&api_key=${encodeURIComponent(env.FRED_API_KEY)}&file_type=json`;
-    const txt = await fetchJsonOrText(url);
-    const data = JSON.parse(txt);
-    const obs = data?.observations || [];
-    for (const o of obs) {
-      if (!o.date || !o.value || o.value === ".") continue;
-      const t = Date.parse(`${o.date}T00:00:00.000Z`);
-      const c = Number(o.value);
-      if (Number.isFinite(t) && Number.isFinite(c)) rawBars.push({ t, c });
+  if (apiKey) {
+    try {
+      const url = `https://api.stlouisfed.org/fred/series/observations?series_id=${encodeURIComponent(seriesId)}&api_key=${encodeURIComponent(apiKey)}&file_type=json`;
+      const txt = await fetchJsonOrText(url);
+      const data = JSON.parse(txt);
+      const obs = data?.observations || [];
+      for (const o of obs) {
+        if (!o.date || !o.value || o.value === ".") continue;
+        const t = Date.parse(`${o.date}T00:00:00.000Z`);
+        const c = Number(o.value);
+        if (Number.isFinite(t) && Number.isFinite(c)) rawBars.push({ t, c });
+      }
+      if (rawBars.length > 0) {
+        sourceTag = `fred_api:${seriesId}`;
+      }
+    } catch {
+      // Fallback otomatis ke CSV publik FRED bila API key bermasalah / HTTP 400
+      rawBars = [];
     }
-    sourceTag = `fred_api:${seriesId}`;
-  } else {
+  }
+
+  if (rawBars.length === 0) {
     const url = `https://fred.stlouisfed.org/graph/fredgraph.csv?id=${encodeURIComponent(seriesId)}`;
     const csv = await fetchJsonOrText(url, { accept: "text/csv,text/plain,*/*" });
     const lines = csv.split(/\r?\n/);
@@ -653,6 +671,7 @@ async function fetchFredSeries(seriesId, tf, env) {
       const c = Number(m[2]);
       if (Number.isFinite(t) && Number.isFinite(c)) rawBars.push({ t, c });
     }
+    sourceTag = `fred_csv:${seriesId}`;
   }
 
   if (rawBars.length === 0) throw new Error(`FRED kosong untuk ${seriesId}`);
@@ -1009,7 +1028,7 @@ async function analyzeOne(rawSymbol, args = {}, env, { maxDailyPages = 4 } = {})
     );
   }
   if (spec.recommendLinear && mode === "log") {
-    warnings.push("Seri ini dapat bernilai negatif/nol; disarankan mode=\"linear\".");
+    warnings.push('Seri ini dapat bernilai negatif/nol; disarankan mode="linear".');
   }
 
   return {
@@ -1076,7 +1095,7 @@ async function callTool(name, args = {}, env) {
   switch (name) {
     case "logreg_presets_list":
       return {
-        version: "1.0.0",
+        version: "1.0.1",
         cache_ttl_sec: Math.round(CACHE_TTL_MS / 1000),
         fred_api_key_configured: Boolean(env?.FRED_API_KEY),
         pine_defaults: {
@@ -1188,7 +1207,7 @@ async function handleMessage(msg, env) {
         result: {
           protocolVersion: msg.params?.protocolVersion || "2025-03-26",
           capabilities: { tools: {} },
-          serverInfo: { name: "logreg-mcp", version: "1.0.0" },
+          serverInfo: { name: "logreg-mcp", version: "1.0.1" },
         },
       };
     case "ping":
@@ -1235,7 +1254,7 @@ export default {
       return jsonResponse({
         status: "ok",
         server: "logreg-mcp",
-        version: "1.0.0",
+        version: "1.0.1",
         mcp_endpoint: "/mcp",
         api_key_required: false,
         fred_api_key_configured: Boolean(env?.FRED_API_KEY),
